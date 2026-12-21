@@ -172,7 +172,16 @@ kubectl -n midpoint delete secret midpoint-credentials
   evaluation and small deployments, and an operated database for the rest.
 - A keystore mounted from a Secret is read-only: certificates of the systems midPoint connects
   to have to be added to the keystore before it is put into the Secret.
-- The chart was tested with midPoint 4.11.2 on Kubernetes 1.33 (K3s), installed by Argo CD.
+
+## What was tested
+
+On Kubernetes 1.33 (K3s) with Argo CD 3.0 and midPoint 4.11.2: a single node with the bundled
+PostgreSQL, the credentials Job on the first and on a repeated sync, creation of the repository
+schema, the probes, the network policies and the import of post-initial objects.
+
+More than one node, an external database, a keystore from a Secret and the ingress are rendered
+and linted, and follow the settings of the upstream manifests, but they have not run on a live
+cluster yet.
 
 ## License
 
