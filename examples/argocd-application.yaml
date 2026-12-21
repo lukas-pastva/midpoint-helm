@@ -1,0 +1,36 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: midpoint
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/lukas-pastva/midpoint-helm.git
+    targetRevision: main
+    path: charts/midpoint
+    helm:
+      releaseName: midpoint
+      valuesObject:
+        ingress:
+          enabled: true
+          className: nginx
+          annotations:
+            cert-manager.io/cluster-issuer: letsencrypt-prod
+          hosts:
+            - host: midpoint.example.com
+              paths:
+                - path: /
+          tls:
+            - secretName: midpoint-tls
+              hosts:
+                - midpoint.example.com
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: midpoint
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

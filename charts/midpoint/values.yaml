@@ -1,0 +1,256 @@
+# Default values for the midPoint chart.
+# Everything here is safe to leave as it is for a first try:
+#   helm install midpoint ./charts/midpoint
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: evolveum/midpoint
+  # Defaults to "<chart appVersion>-alpine". Other flavours: "-ubuntu", "-rockylinux".
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Number of midPoint nodes. More than one node turns clustering on and needs a keystore
+# that all nodes share, see "keystore" and "persistence.existingClaim" below.
+# Note: midPoint needs an active subscription to run a cluster in production mode.
+replicaCount: 1
+
+clustering:
+  # Run in clustered mode even with a single node, so that it can be scaled out later
+  # without changing the configuration of the node that is already running.
+  enabled: false
+
+jvm:
+  # midPoint defaults to -Xms2048M -Xmx4096M, which is more than a small cluster wants to give.
+  # Keep "resources.limits.memory" about 1 GiB above maxHeap.
+  initHeap: 1024m
+  maxHeap: 2048m
+  # Extra options for the JVM, passed as JAVA_OPTS.
+  extraOpts: ""
+
+# Time zone of the midPoint container (TZ), for example "Europe/Bratislava". Empty keeps the image default.
+timezone: ""
+
+credentials:
+  # Name of a Secret you manage yourself (External Secrets, Sealed Secrets, ...). It must hold
+  # the keys named in "keys" below. When it is empty, a Job creates "<release>-credentials"
+  # once, before the first install, and never touches it again. Nothing secret is rendered
+  # into the manifests, so the chart is safe to use with Argo CD and other GitOps tools.
+  existingSecret: ""
+  keys:
+    adminPassword: admin-password
+    repositoryPassword: repository-password
+  # Initial values for the generated Secret. Empty means a random 24 character password.
+  # They are used only when the Secret is created: the administrator password is the *initial*
+  # one (change it in midPoint afterwards) and PostgreSQL takes its password only when the
+  # database is initialized. Avoid the characters $ ` " \ in adminPassword, the midPoint start
+  # script passes it through a shell.
+  adminPassword: ""
+  repositoryPassword: ""
+  job:
+    backoffLimit: 3
+    resources: {}
+
+# The midPoint repository is a PostgreSQL database ("native repository").
+database:
+  name: midpoint
+  username: midpoint
+  # Create the repository and audit schema with ninja when it is missing.
+  # midPoint 4.11 and older cannot create the schema by itself.
+  initSchema: true
+
+# PostgreSQL bundled with the chart: one instance, no replication, no backups. Good for
+# evaluation and small deployments. For anything you cannot afford to lose, use a database
+# that is operated properly (CloudNativePG, a managed service, ...) and "externalDatabase".
+postgresql:
+  enabled: true
+  image:
+    repository: postgres
+    tag: 17-alpine
+    pullPolicy: IfNotPresent
+  initdbArgs: "--lc-collate=en_US.utf8 --lc-ctype=en_US.utf8"
+  persistence:
+    enabled: true
+    size: 5Gi
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 70
+    runAsGroup: 70
+    fsGroup: 70
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Used when "postgresql.enabled" is false. The password is read from the credentials Secret.
+externalDatabase:
+  host: ""
+  port: 5432
+  # Full JDBC URL, for the cases host and port cannot describe (TLS parameters, several hosts).
+  # "host" and "port" are still needed, the init container waits for them before it runs ninja.
+  jdbcUrl: ""
+
+# midPoint home directory (/opt/midpoint/var): generated config.xml, keystore, connectors,
+# schema extensions, exports, logs.
+persistence:
+  enabled: true
+  size: 2Gi
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  # One existing claim shared by all nodes instead of a volume for each of them. With more than
+  # one node on more than one Kubernetes node it has to be ReadWriteMany.
+  existingClaim: ""
+
+# midPoint encrypts sensitive values in the repository with a key from its keystore. By default
+# the keystore is created in the home directory on the first start. A cluster needs the same
+# keystore on every node: either share the home directory ("persistence.existingClaim") or
+# keep the keystore in a Secret and name it here. The Secret is mounted read-only, so
+# certificates cannot be added to it from inside the pod.
+keystore:
+  existingSecret: ""
+  keystoreKey: keystore.jceks
+  passwordKey: keystore-password
+
+# Objects imported after the first start (resources, roles, ...). The key is the file name,
+# which has to start with a three digit number that sets the order, the value is the object.
+# A file is imported once; midPoint marks it as done in the home directory.
+postInitialObjects: {}
+#  110-role-example.xml: |
+#    <role xmlns="http://midpoint.evolveum.com/xml/ns/public/common/common-3"
+#          oid="3d0e3f3a-4b0c-4a4e-9a54-0c7a6f1c9d10">
+#      <name>Example</name>
+#    </role>
+
+# Existing ConfigMaps with more post-initial objects (a ConfigMap is limited to 1 MiB).
+postInitialObjectsConfigMaps: []
+
+# Additional environment variables of the midPoint container. Any midPoint configuration
+# property can be set as MP_SET_<property with dots replaced by underscores>.
+extraEnv: []
+#  - name: MP_SET_midpoint_logging_alt_enabled
+#    value: "true"
+
+extraVolumes: []
+extraVolumeMounts: []
+
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+  # "ClientIP" keeps a client on one node. A cluster needs sticky sessions: set it here or,
+  # better, on the ingress (cookie affinity).
+  sessionAffinity: None
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  #  cert-manager.io/cluster-issuer: letsencrypt-prod
+  #  nginx.ingress.kubernetes.io/affinity: cookie
+  #  nginx.ingress.kubernetes.io/proxy-body-size: 64m
+  hosts:
+    - host: midpoint.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: midpoint-tls
+  #    hosts:
+  #      - midpoint.example.com
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 2Gi
+  limits:
+    memory: 3Gi
+
+# The first start imports the initial objects and takes a few minutes on a small machine.
+startupProbe:
+  httpGet:
+    path: /midpoint/actuator/health
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 90
+
+livenessProbe:
+  httpGet:
+    path: /midpoint/actuator/health
+    port: http
+  periodSeconds: 30
+  timeoutSeconds: 10
+  failureThreshold: 4
+
+readinessProbe:
+  httpGet:
+    path: /midpoint/actuator/health
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+# midPoint 4.11 and newer runs as the unprivileged user "midpoint" (UID 1000). For older
+# images, which run as root, set both security contexts to {}.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+terminationGracePeriodSeconds: 60
+
+podDisruptionBudget:
+  # Only rendered when there is more than one node.
+  enabled: true
+  maxUnavailable: 1
+
+networkPolicy:
+  # Lets only midPoint reach the bundled PostgreSQL, and limits who can reach midPoint.
+  enabled: false
+  # Peers allowed to connect to midPoint on the HTTP port. Empty allows everybody.
+  ingressFrom: []
+  #  - namespaceSelector:
+  #      matchLabels:
+  #        kubernetes.io/metadata.name: ingress-nginx
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+priorityClassName: ""

@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "midpoint.fullname" . }}
+  labels:
+    {{- include "midpoint.labels" . | nindent 4 }}
+    app.kubernetes.io/component: midpoint
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  {{- if ne .Values.service.sessionAffinity "None" }}
+  sessionAffinity: {{ .Values.service.sessionAffinity }}
+  {{- end }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "midpoint.selectorLabels" (dict "context" . "component" "midpoint") | nindent 4 }}
+---
+# Gives every node a stable DNS name (<pod>.<this service>), which the nodes of a cluster use
+# to reach each other. A node has to be reachable before it is ready, hence publishNotReadyAddresses.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "midpoint.headlessServiceName" . }}
+  labels:
+    {{- include "midpoint.labels" . | nindent 4 }}
+    app.kubernetes.io/component: midpoint
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "midpoint.selectorLabels" (dict "context" . "component" "midpoint") | nindent 4 }}

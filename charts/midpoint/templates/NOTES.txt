@@ -1,0 +1,32 @@
+midPoint {{ .Chart.AppVersion }} is starting. The first start takes a few minutes:
+
+  kubectl --namespace {{ .Release.Namespace }} rollout status statefulset/{{ include "midpoint.fullname" . }}
+
+{{- if .Values.ingress.enabled }}
+
+Open it at:
+{{- range .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}/midpoint/
+{{- end }}
+{{- else }}
+
+Open it through a port-forward at http://localhost:8080/midpoint/ :
+
+  kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ include "midpoint.fullname" . }} 8080:{{ .Values.service.port }}
+{{- end }}
+
+Log in as "administrator". The initial password is in the credentials Secret:
+
+  kubectl --namespace {{ .Release.Namespace }} get secret {{ include "midpoint.credentialsSecretName" . }} \
+    --output jsonpath='{.data.{{ .Values.credentials.keys.adminPassword }}}' | base64 --decode; echo
+
+{{- if not .Values.credentials.existingSecret }}
+
+The Secret {{ include "midpoint.credentialsSecretName" . }} was created by a Job and is not part of the release.
+"helm uninstall" keeps it, together with the volumes. Delete them yourself when you want a clean start.
+{{- end }}
+{{- if include "midpoint.clustered" . }}
+
+Clustering is on. midPoint needs an active subscription to run a cluster in production mode,
+and the load balancer in front of it has to keep a session on one node (sticky sessions).
+{{- end }}

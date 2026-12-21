@@ -1,0 +1,24 @@
+apiVersion: v2
+name: midpoint
+description: Unofficial Helm chart for Evolveum midPoint, the open source identity governance and administration platform.
+type: application
+version: 0.1.0
+appVersion: "4.11.2"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/lukas-pastva/midpoint-helm
+sources:
+  - https://github.com/lukas-pastva/midpoint-helm
+  - https://github.com/Evolveum/midpoint
+  - https://github.com/Evolveum/midpoint-docker
+  - https://github.com/Evolveum/midpoint-kubernetes
+keywords:
+  - midpoint
+  - identity
+  - iga
+  - idm
+  - iam
+maintainers:
+  - name: lukas-pastva
+    url: https://github.com/lukas-pastva
+annotations:
+  artifacthub.io/license: Apache-2.0

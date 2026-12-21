@@ -1,0 +1,30 @@
+# three nodes, keystore from a Secret, external database, ingress with sticky sessions
+replicaCount: 3
+keystore:
+  existingSecret: midpoint-keystore
+credentials:
+  existingSecret: midpoint-credentials
+postgresql:
+  enabled: false
+externalDatabase:
+  host: pg-rw.database.svc
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/affinity: cookie
+  hosts:
+    - host: midpoint.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: midpoint-tls
+      hosts:
+        - midpoint.example.com
+networkPolicy:
+  enabled: true
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx

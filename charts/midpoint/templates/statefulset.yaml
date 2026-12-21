@@ -1,0 +1,283 @@
+{{- include "midpoint.validate" . }}
+{{- $fullname := include "midpoint.fullname" . }}
+{{- $clustered := include "midpoint.clustered" . }}
+{{- $sharedHome := and .Values.persistence.enabled .Values.persistence.existingClaim }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "midpoint.labels" . | nindent 4 }}
+    app.kubernetes.io/component: midpoint
+spec:
+  replicas: {{ .Values.replicaCount }}
+  serviceName: {{ include "midpoint.headlessServiceName" . }}
+  # Nodes start one after another, so only the first one creates the repository schema.
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      {{- include "midpoint.selectorLabels" (dict "context" . "component" "midpoint") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "midpoint.selectorLabels" (dict "context" . "component" "midpoint") | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if or .Values.podAnnotations .Values.postInitialObjects }}
+      annotations:
+        {{- if .Values.postInitialObjects }}
+        checksum/post-initial-objects: {{ toYaml .Values.postInitialObjects | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "midpoint.serviceAccountName" . }}
+      # midPoint does not talk to the Kubernetes API.
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: init
+          image: {{ include "midpoint.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              cd /opt/midpoint
+
+              # config.xml for the native (PostgreSQL) repository, kept when it already exists
+              bin/midpoint.sh init-native
+
+              if [ -d /opt/post-initial-objects ]; then
+                mkdir -p var/post-initial-objects
+                for source in /opt/post-initial-objects/*; do
+                  [ -f "${source}" ] || continue
+                  target="var/post-initial-objects/$(basename "${source}")"
+                  if [ -e "${target}" ] || [ -e "${target}.done" ] || [ -e "${target}._done" ]; then
+                    echo "Post-initial object $(basename "${source}") is already in place."
+                  else
+                    echo "Adding post-initial object $(basename "${source}")."
+                    cp "${source}" "${target}"
+                  fi
+                done
+              fi
+
+              echo "Waiting for the repository at ${DATABASE_HOST}:${DATABASE_PORT}..."
+              until (exec 3<>"/dev/tcp/${DATABASE_HOST}/${DATABASE_PORT}") 2>/dev/null; do
+                sleep 2
+              done
+              {{- if .Values.database.initSchema }}
+
+              # Same check as the Docker Compose file of midPoint: ninja reports an error when the schema is missing.
+              bin/ninja.sh -B info >/dev/null 2>/tmp/ninja.log || true
+              if grep -q "ERROR" /tmp/ninja.log; then
+                echo "Creating the repository and audit schema..."
+                bin/ninja.sh -B run-sql --create --mode REPOSITORY
+                bin/ninja.sh -B run-sql --create --mode AUDIT
+              else
+                echo "The repository schema is in place."
+              fi
+              {{- end }}
+          env:
+            - name: MP_INIT_CFG
+              value: /opt/midpoint/var
+            - name: DATABASE_HOST
+              value: {{ include "midpoint.database.host" . | quote }}
+            - name: DATABASE_PORT
+              value: {{ include "midpoint.database.port" . | quote }}
+            {{- include "midpoint.repositoryEnv" . | nindent 12 }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: home
+              mountPath: /opt/midpoint/var
+            - name: credentials
+              mountPath: /opt/midpoint/credentials
+              readOnly: true
+            {{- if include "midpoint.hasPostInitialObjects" . }}
+            - name: post-initial-objects
+              mountPath: /opt/post-initial-objects
+              readOnly: true
+            {{- end }}
+      containers:
+        - name: midpoint
+          image: {{ include "midpoint.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            {{- include "midpoint.repositoryEnv" . | nindent 12 }}
+            - name: MP_SET_midpoint_administrator_initialPassword
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "midpoint.credentialsSecretName" . }}
+                  key: {{ .Values.credentials.keys.adminPassword }}
+            {{- if .Values.keystore.existingSecret }}
+            - name: MP_SET_midpoint_keystore_keyStorePath
+              value: /opt/midpoint/keystore/keystore.jceks
+            - name: MP_SET_midpoint_keystore_keyStorePassword_FILE
+              value: /opt/midpoint/keystore/keystore-password
+            # the same file is the trust store of the JVM, as it is by default in the home directory
+            - name: MP_SET_javax_net_ssl_trustStore
+              value: /opt/midpoint/keystore/keystore.jceks
+            {{- end }}
+            {{- if $clustered }}
+            - name: MP_SET_midpoint_taskManager_clustered
+              value: "true"
+            - name: MP_SET_midpoint_nodeIdSource
+              value: hostname
+            {{- end }}
+            - name: MP_MEM_INIT
+              value: {{ .Values.jvm.initHeap | quote }}
+            - name: MP_MEM_MAX
+              value: {{ .Values.jvm.maxHeap | quote }}
+            {{- with .Values.jvm.extraOpts }}
+            - name: JAVA_OPTS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.timezone }}
+            - name: TZ
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if $sharedHome }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: home
+              mountPath: /opt/midpoint/var
+            {{- if $sharedHome }}
+            # the home directory is shared, the logs of each node are not
+            - name: home
+              mountPath: /opt/midpoint/var/log
+              subPathExpr: log/$(POD_NAME)
+            {{- end }}
+            - name: credentials
+              mountPath: /opt/midpoint/credentials
+              readOnly: true
+            {{- if .Values.keystore.existingSecret }}
+            - name: keystore
+              mountPath: /opt/midpoint/keystore
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: credentials
+          secret:
+            secretName: {{ include "midpoint.credentialsSecretName" . }}
+            items:
+              - key: {{ .Values.credentials.keys.repositoryPassword }}
+                path: repository-password
+        {{- if .Values.keystore.existingSecret }}
+        - name: keystore
+          secret:
+            secretName: {{ .Values.keystore.existingSecret }}
+            items:
+              - key: {{ .Values.keystore.keystoreKey }}
+                path: keystore.jceks
+              - key: {{ .Values.keystore.passwordKey }}
+                path: keystore-password
+        {{- end }}
+        {{- if include "midpoint.hasPostInitialObjects" . }}
+        - name: post-initial-objects
+          projected:
+            sources:
+              {{- if .Values.postInitialObjects }}
+              - configMap:
+                  name: {{ $fullname }}-post-initial-objects
+              {{- end }}
+              {{- range .Values.postInitialObjectsConfigMaps }}
+              - configMap:
+                  name: {{ . }}
+              {{- end }}
+        {{- end }}
+        {{- if not .Values.persistence.enabled }}
+        - name: home
+          emptyDir: {}
+        {{- else if .Values.persistence.existingClaim }}
+        - name: home
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- if and .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+  volumeClaimTemplates:
+    - metadata:
+        name: home
+        labels:
+          {{- include "midpoint.selectorLabels" (dict "context" . "component" "midpoint") | nindent 10 }}
+      spec:
+        accessModes:
+          {{- toYaml .Values.persistence.accessModes | nindent 10 }}
+        {{- with .Values.persistence.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}
+  {{- end }}
